@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hunter-shared"
+version = "0.1.0"
+description = "Shared bundle contract, local interchange, Streamlit helpers and report rendering for the Hunter suite"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [{ name = "David" }]
+keywords = ["osint", "cti", "hunter-suite", "local-first"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
+]
+dependencies = []
+
+[project.optional-dependencies]
+ui = ["streamlit>=1.40", "truststore>=0.9"]
+
+[project.urls]
+Homepage = "https://github.com/feedphantom/hunter-shared"
+Repository = "https://github.com/feedphantom/hunter-shared"
+
+[tool.setuptools.packages.find]
+where = ["src"]

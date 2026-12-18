@@ -1,0 +1,134 @@
+"""Bundle contract shared by the Hunter suite (``hunter.bundle/v1``).
+
+Standard-library only. Importing this module neither creates data nor
+starts network requests. Streamlit helpers live in ``hunter_shared.ui``.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import html
+import json
+import os
+from urllib.parse import urlsplit
+
+SCHEMA = "hunter.bundle/v1"
+MAX_BUNDLE_BYTES = 10 * 1024 * 1024
+MAX_FINDINGS = 10_000
+SEVERITIES = {"info", "low", "medium", "high", "critical"}
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def safe_web_url(value: object) -> str:
+    """Return a regular HTTP(S) URL, or an empty string for invalid input."""
+    if not isinstance(value, str):
+        return ""
+    url = value.strip()
+    if not url or len(url) > 4096 or any(ord(char) < 33 for char in url):
+        return ""
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return ""
+        if parsed.username is not None or parsed.password is not None:
+            return ""
+        if any(char in parsed.netloc for char in '\\<>"\''):
+            return ""
+        parsed.port  # Validate the optional port without accessing the network.
+    except ValueError:
+        return ""
+    return url
+
+
+def _text(value: object, field: str, limit: int, required: bool = False) -> str:
+    if not isinstance(value, str) or len(value) > limit or (required and not value.strip()):
+        raise ValueError(f"Campo no válido: {field} (texto, máximo {limit} caracteres).")
+    return value
+
+
+def load_bundle(raw: bytes | str) -> dict:
+    """Validate and normalize a bundle; no values are evaluated or fetched."""
+    if not isinstance(raw, (bytes, str)):
+        raise ValueError("El intercambio debe ser un documento JSON UTF-8.")
+    if len(raw.encode("utf-8") if isinstance(raw, str) else raw) > MAX_BUNDLE_BYTES:
+        raise ValueError("El intercambio supera el límite de 10 MB.")
+    try:
+        def invalid_constant(value: str):
+            raise ValueError(f"Constante JSON no válida: {value}")
+        data = json.loads(raw, parse_constant=invalid_constant)
+    except (ValueError, UnicodeError, RecursionError) as error:
+        raise ValueError("El intercambio no contiene JSON UTF-8 válido.") from error
+    if not isinstance(data, dict) or data.get("schema") != SCHEMA:
+        raise ValueError(f"Se esperaba el formato {SCHEMA}.")
+    _text(data.get("producer"), "producer", 120, True)
+    findings = data.get("findings")
+    entities = data.get("entities", [])
+    if not isinstance(findings, list) or len(findings) > MAX_FINDINGS:
+        raise ValueError("findings debe ser una lista de hasta 10000 hallazgos.")
+    if not isinstance(entities, list) or len(entities) > MAX_FINDINGS:
+        raise ValueError("entities debe ser una lista de hasta 10000 entidades.")
+    normalized_findings = []
+    for finding in findings:
+        if not isinstance(finding, dict):
+            raise ValueError("Cada hallazgo debe ser un objeto JSON.")
+        item = dict(finding)
+        _text(item.get("id"), "id", 500, True)
+        _text(item.get("title"), "title", 2000, True)
+        for field, limit in {"summary": 100_000, "source": 1000, "source_url": 4096,
+                             "observed_at": 200, "event_at": 200, "kind": 200}.items():
+            item[field] = _text(item.get(field, ""), field, limit)
+        if item["source_url"] and not safe_web_url(item["source_url"]):
+            raise ValueError("source_url debe ser una URL HTTP(S) sin credenciales.")
+        item["severity"] = item.get("severity", "info")
+        if not isinstance(item["severity"], str) or item["severity"] not in SEVERITIES:
+            raise ValueError("Nivel de severidad no válido.")
+        values = item.get("entity_values", [])
+        if not isinstance(values, list) or len(values) > 1000:
+            raise ValueError("entity_values debe ser una lista de texto.")
+        item["entity_values"] = [_text(value, "entity_values", 4096) for value in values]
+        if not isinstance(item.get("evidence", {}), dict):
+            raise ValueError("evidence debe ser un objeto JSON.")
+        item.setdefault("evidence", {})
+        normalized_findings.append(item)
+    normalized_entities = []
+    for entity in entities:
+        if not isinstance(entity, dict):
+            raise ValueError("Cada entidad debe ser un objeto JSON.")
+        item = dict(entity)
+        _text(item.get("type"), "entity.type", 80, True)
+        _text(item.get("value"), "entity.value", 4096, True)
+        item["label"] = _text(item.get("label", ""), "entity.label", 2000)
+        normalized_entities.append(item)
+    data.update(findings=normalized_findings, entities=normalized_entities)
+    data["exported_at"] = _text(data.get("exported_at", ""), "exported_at", 200)
+    return data
+
+
+def make_bundle(producer: str, findings: list[dict], entities: list[dict] | None = None) -> dict:
+    """Create a portable bundle with the same validation used for imports."""
+    bundle = {"schema": SCHEMA, "producer": producer, "exported_at": utc_now(),
+              "findings": findings, "entities": entities or []}
+    try:
+        raw = json.dumps(bundle, ensure_ascii=False, allow_nan=False)
+    except (ValueError, TypeError, RecursionError) as error:
+        raise ValueError("Los hallazgos deben contener valores JSON válidos.") from error
+    return load_bundle(raw)
+
+
+
+SUITE_APPS = (
+    ("HunterSuite", 8500),
+    ("APTHunter", 8501),
+    ("InfoHunter", 8504),
+    ("WatchHunter", 8510),
+    ("DetectionHunter", 8511),
+    ("CaseHunter", 8512),
+    ("ReverseHunter", 8513),
+)
+
+__all__ = [
+    "SCHEMA", "MAX_BUNDLE_BYTES", "MAX_FINDINGS", "SEVERITIES", "SUITE_APPS",
+    "utc_now", "safe_web_url", "load_bundle", "make_bundle",
+]
