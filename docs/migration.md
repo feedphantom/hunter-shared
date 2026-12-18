@@ -10,11 +10,12 @@ unchanged. Rollback at any phase is reverting that tool's PR.
 ## Pilot: DetectionHunter
 
 1. Publish this repository and note the full commit SHA of `main`
-   (the pin; the `v0.1.0` tag is for humans).
+   (the pin; the `v0.1.1` tag is for humans — always pin the full
+   40-hex SHA, never the tag).
 2. In DetectionHunter, add to `requirements.txt`:
 
    ```text
-   # hunter-shared v0.1.0
+   # hunter-shared v0.1.1
    hunter-shared @ git+https://github.com/feedphantom/hunter-shared.git@<full-commit-sha>
    ```
 
@@ -22,7 +23,26 @@ unchanged. Rollback at any phase is reverting that tool's PR.
    in a clean venv so the transitive set stays honest).
 3. Replace `hunter_common.py` / `hunter_bridge.py` with the thin
    compatibility shims (explicit re-exports from `hunter_shared.*`),
-   so existing imports keep working unchanged.
+   so existing imports keep working unchanged. Since v0.1.1 the
+   suite branding (`BRAND`, `brand_css`, `render_brand_header` /
+   `render_brand_footer`, branded `setup_page`) also comes from
+   `hunter_shared.ui`, so no branding code stays local in the shim.
+   The shim passes its own checkout root as `base_dir` so the tool
+   resolves its `assets/<slug>-icon.svg` and `VERSION`:
+
+   ```python
+   from pathlib import Path
+
+   from hunter_shared.ui import setup_page as _setup_page
+
+   BASE_DIR = Path(__file__).resolve().parent
+
+   def setup_page(name, subtitle, icon="🔎"):
+       _setup_page(name, subtitle, icon, base_dir=BASE_DIR)
+   ```
+
+   (Same pattern for `render_brand_footer` / `app_version` /
+   `brand_icon_path` if the tool calls them.)
 4. Delete `shared_code_manifest.json` and replace
    `tests/test_shared_code_manifest.py` with a pin test: the
    installed `hunter_shared.__version__` equals the pinned version

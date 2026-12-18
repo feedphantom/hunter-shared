@@ -7,6 +7,27 @@ See `RELEASING.md` for how a release is cut.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-18
+
+### Added
+
+- Suite branding in `hunter_shared.ui`, moved from the copy that had
+  stayed local in DetectionHunter's shim: `BRAND` (per-tool slug and
+  accent), `SUITE_URL`, `brand_css`, `brand_icon_path`, `app_version`,
+  `render_brand_header` and `render_brand_footer`. Each tool resolves
+  its own `assets/<slug>-icon.svg` and `VERSION` from its checkout:
+  the helpers take an optional `base_dir` (the tool checkout root;
+  defaults to the working directory, never to the installed package
+  location), and missing assets/version degrade gracefully.
+
+### Changed
+
+- `setup_page(name, subtitle, icon="🔎", base_dir=None)` now renders
+  the branded dark theme: accent-coloured eyebrow/metrics, sidebar
+  icon and version, suite links, and the common header. The previous
+  light theme is gone. Existing calls keep working unchanged;
+  `render_brand_footer(name, base_dir=...)` adds the common footer.
+
 ## [0.1.0] - 2026-12-18
 
 ### Added
