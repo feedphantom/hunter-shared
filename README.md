@@ -16,7 +16,7 @@ read-only local lookup that explicitly does not establish identity.
 | --- | --- |
 | `hunter_shared.common` | `hunter.bundle/v1` contract: `load_bundle`, `make_bundle`, `safe_web_url`, severities, suite app/port list |
 | `hunter_shared.bridge` | Local interchange: `HUNTER_SUITE_DIR`, SQLite exchange/search index, case handoff queue, prior-mentions lookup |
-| `hunter_shared.ui` | Streamlit helpers (`setup_page`, `t`, handoff/prior-mentions rendering); Streamlit imported lazily |
+| `hunter_shared.ui` | Streamlit helpers and suite branding (`setup_page`, `BRAND`, `brand_css`, header/footer, `t`, handoff/prior-mentions rendering); Streamlit imported lazily |
 | `hunter_shared.reports` | One report template for every tool: printable HTML, Markdown and findings CSV, all with TLP marking |
 
 ## Install
@@ -26,9 +26,12 @@ installation stays a single `pip install -r requirements.txt` and
 adopting a shared change is a reviewed, per-tool decision:
 
 ```text
-# hunter-shared v0.1.0
+# hunter-shared v0.1.1
 hunter-shared @ git+https://github.com/feedphantom/hunter-shared.git@<full-commit-sha>
 ```
+
+Pin by full commit SHA, never by tag or branch: the `v0.1.1` tag is
+for humans (release notes, changelog), the SHA is what pip installs.
 
 For local development:
 
@@ -39,6 +42,30 @@ python -m unittest discover -s tests -v
 
 The optional `hunter-shared[ui]` extra declares Streamlit/truststore;
 the core never requires them.
+
+## Suite branding
+
+One visual system for all seven apps lives in `hunter_shared.ui`
+(`BRAND`, `brand_css`, `render_brand_header`/`render_brand_footer`).
+Each tool checkout ships only its own `assets/<slug>-icon.svg` and
+`VERSION` file, so the helpers resolve them under a `base_dir` — the
+tool checkout root, passed explicitly because the installed package
+cannot know it (`Path(__file__)` would point into `site-packages`):
+
+```python
+from pathlib import Path
+
+from hunter_shared.ui import render_brand_footer, setup_page
+
+BASE_DIR = Path(__file__).resolve().parent  # tool checkout root
+setup_page("DetectionHunter", subtitle, "🛡️", base_dir=BASE_DIR)
+# … page body …
+render_brand_footer("DetectionHunter", base_dir=BASE_DIR)
+```
+
+`base_dir` defaults to the working directory, and a missing icon or
+`VERSION` simply renders without them, so a bare
+`setup_page(name, subtitle)` keeps working.
 
 ## Compatibility contract
 
