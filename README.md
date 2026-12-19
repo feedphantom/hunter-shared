@@ -2,8 +2,10 @@
 
 Shared code for the [Hunter suite](https://github.com/feedphantom/HunterSuite):
 the bundle contract, the local interchange/search index, the Streamlit
-helpers and the report rendering that every tool used to vendor as
-`hunter_common.py` / `hunter_bridge.py` copies.
+helpers and the report rendering. All seven Hunter repositories consume
+this package pinned by full commit SHA; it replaces the
+`hunter_common.py` / `hunter_bridge.py` copies every tool used to vendor
+and the old shared-code manifest that kept them in sync.
 
 Local-first, like the rest of the suite: the core is standard-library
 only, importing the package creates no data and makes no network
@@ -81,8 +83,13 @@ per-user data directory for standalone installs.
 
 ## Migration
 
-See [docs/migration.md](docs/migration.md) for the phased plan
-(pilot: DetectionHunter, behind compatibility shims).
+The migration is complete: HunterSuite, APTHunter, InfoHunter,
+WatchHunter, DetectionHunter, CaseHunter and ReverseHunter all install
+this package pinned by full commit SHA (currently `v0.1.1`,
+`62ebe1f09471c4fc8911aa2d5ef6e0464d0f6cd8`). See
+[docs/migration.md](docs/migration.md) for the record of how each tool
+moved off the vendored copies and the old manifest, and for the pin-bump
+procedure.
 
 Part of the Hunter suite: HunterSuite · APTHunter · InfoHunter ·
 WatchHunter · DetectionHunter · CaseHunter · ReverseHunter.
