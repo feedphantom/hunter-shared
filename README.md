@@ -4,7 +4,7 @@ Shared code for the [Hunter suite](https://github.com/feedphantom/HunterSuite):
 the bundle contract, the local interchange/search index, the Streamlit
 helpers and the report rendering. All seven Hunter repositories consume
 this package pinned by full commit SHA; it replaces the
-`hunter_common.py` / `hunter_bridge.py` copies every tool used to vendor
+`hunter_common.py` / `hunter_bridge.py` / `ui_states.py` copies every tool used to vendor
 and the old shared-code manifest that kept them in sync.
 
 Local-first, like the rest of the suite: the core is standard-library
@@ -19,6 +19,7 @@ read-only local lookup that explicitly does not establish identity.
 | `hunter_shared.common` | `hunter.bundle/v1` contract: `load_bundle`, `make_bundle`, `safe_web_url`, severities, suite app/port list |
 | `hunter_shared.bridge` | Local interchange: `HUNTER_SUITE_DIR`, SQLite exchange/search index, case handoff queue, prior-mentions lookup |
 | `hunter_shared.ui` | Streamlit helpers and suite branding (`setup_page`, `BRAND`, `brand_css`, header/footer, `t`, handoff/prior-mentions rendering); Streamlit imported lazily |
+| `hunter_shared.ui_states` | UI states/accessibility: ES/EN message catalogue, contrast-checked palettes, density/shortcuts, state rendering; Streamlit imported lazily |
 | `hunter_shared.reports` | One report template for every tool: printable HTML, Markdown and findings CSV, all with TLP marking |
 
 ## Install
@@ -28,11 +29,11 @@ installation stays a single `pip install -r requirements.txt` and
 adopting a shared change is a reviewed, per-tool decision:
 
 ```text
-# hunter-shared v0.1.1
+# hunter-shared v0.2.0
 hunter-shared @ git+https://github.com/feedphantom/hunter-shared.git@<full-commit-sha>
 ```
 
-Pin by full commit SHA, never by tag or branch: the `v0.1.1` tag is
+Pin by full commit SHA, never by tag or branch: the `v0.2.0` tag is
 for humans (release notes, changelog), the SHA is what pip installs.
 
 For local development:
@@ -85,8 +86,8 @@ per-user data directory for standalone installs.
 
 The migration is complete: HunterSuite, APTHunter, InfoHunter,
 WatchHunter, DetectionHunter, CaseHunter and ReverseHunter all install
-this package pinned by full commit SHA (currently `v0.1.1`,
-`62ebe1f09471c4fc8911aa2d5ef6e0464d0f6cd8`). See
+this package pinned by full commit SHA (currently `v0.2.0`; the pin
+SHA is the merge commit of the release PR, recorded in each tool). See
 [docs/migration.md](docs/migration.md) for the record of how each tool
 moved off the vendored copies and the old manifest, and for the pin-bump
 procedure.

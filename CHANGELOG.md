@@ -7,6 +7,18 @@ See `RELEASING.md` for how a release is cut.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
+### Added
+
+- `hunter_shared.ui_states`: the shared UI states, accessibility and
+  appearance helpers (message catalogue ES/EN, contrast-checked
+  palettes, density and shortcut conventions, Streamlit state
+  rendering), moved from the identical `ui_states.py` copy every tool
+  still vendored. Each tool keeps a thin `ui_states.py` shim
+  re-exporting this module, so existing imports keep working.
+  Streamlit stays lazily imported inside the rendering helpers.
+
 ## [0.1.1] - 2026-12-18
 
 ### Added
