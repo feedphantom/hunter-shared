@@ -3,9 +3,8 @@
 Status: **complete**. All seven Hunter repositories — HunterSuite,
 APTHunter, InfoHunter, WatchHunter, DetectionHunter, CaseHunter and
 ReverseHunter — consume this package pinned by full commit SHA
-(currently `v0.1.1`,
-`62ebe1f09471c4fc8911aa2d5ef6e0464d0f6cd8`). The vendored
-`hunter_common.py` / `hunter_bridge.py` copies and the old
+(currently `v0.2.0`). The vendored
+`hunter_common.py` / `hunter_bridge.py` / `ui_states.py` copies and the old
 `shared_code_manifest.json` (with its
 `tests/test_shared_code_manifest.py` check) are gone; this package is
 the single source of the shared code. This document is kept as the
@@ -21,19 +20,19 @@ was reverting that tool's PR.
 ## How each tool moved over
 
 1. Note the full commit SHA of the release to adopt (the pin; the
-   `v0.1.1` tag is for humans — always pin the full 40-hex SHA, never
+   `v0.2.0` tag is for humans — always pin the full 40-hex SHA, never
    the tag).
 2. Add to `requirements.txt`:
 
    ```text
-   # hunter-shared v0.1.1
-   hunter-shared @ git+https://github.com/feedphantom/hunter-shared.git@62ebe1f09471c4fc8911aa2d5ef6e0464d0f6cd8
+   # hunter-shared v0.2.0
+   hunter-shared @ git+https://github.com/feedphantom/hunter-shared.git@<full-commit-sha>
    ```
 
    and the same line to `requirements-lock.txt` (regenerate the lock
    in a clean venv so the transitive set stays honest).
-3. Replace `hunter_common.py` / `hunter_bridge.py` with imports from
-   `hunter_shared.*` (thin compatibility shims with explicit
+3. Replace `hunter_common.py` / `hunter_bridge.py` / `ui_states.py` with imports
+   from `hunter_shared.*` (thin compatibility shims with explicit
    re-exports where existing imports had to keep working unchanged).
    Since v0.1.1 the suite branding (`BRAND`, `brand_css`,
    `render_brand_header` / `render_brand_footer`, branded
