@@ -29,11 +29,11 @@ installation stays a single `pip install -r requirements.txt` and
 adopting a shared change is a reviewed, per-tool decision:
 
 ```text
-# hunter-shared v0.2.0
+# hunter-shared v0.3.0
 hunter-shared @ git+https://github.com/feedphantom/hunter-shared.git@<full-commit-sha>
 ```
 
-Pin by full commit SHA, never by tag or branch: the `v0.2.0` tag is
+Pin by full commit SHA, never by tag or branch: the `v0.3.0` tag is
 for humans (release notes, changelog), the SHA is what pip installs.
 
 For local development:
@@ -70,6 +70,21 @@ render_brand_footer("DetectionHunter", base_dir=BASE_DIR)
 `VERSION` simply renders without them, so a bare
 `setup_page(name, subtitle)` keeps working.
 
+## Search
+
+`hunter_shared.bridge.search_index()` runs on an FTS5 mirror of the local
+index (SQLite standard library, `unicode61 remove_diacritics 2`):
+whitespace terms are ANDed, `"quoted text"` is a phrase, a trailing `*`
+is a prefix, matching folds case and accents, and domains/IPs/CVEs/hashes
+keep matching as adjacency phrases. Optional filters narrow by producer,
+severity, kind, entity type, case and observed date; rows carry `score`
+(BM25, title/entity weighted) and a `<mark>`-highlighted `snippet`.
+`search_count()` / `search_facets()` give totals and facet counts for the
+same query/filter set, and `prune_search_items()` drops a producer's rows
+that no longer exist at the source. Existing indexes migrate
+automatically on connect; without FTS5 in the system SQLite, search falls
+back to literal substring matching.
+
 ## Compatibility contract
 
 Versioned with the package: bundle schema `hunter.bundle/v1`, the
@@ -86,7 +101,7 @@ per-user data directory for standalone installs.
 
 The migration is complete: HunterSuite, APTHunter, InfoHunter,
 WatchHunter, DetectionHunter, CaseHunter and ReverseHunter all install
-this package pinned by full commit SHA (currently `v0.2.0`; the pin
+this package pinned by full commit SHA (currently `v0.3.0`; the pin
 SHA is the merge commit of the release PR, recorded in each tool). See
 [docs/migration.md](docs/migration.md) for the record of how each tool
 moved off the vendored copies and the old manifest, and for the pin-bump

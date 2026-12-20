@@ -3,7 +3,7 @@
 Status: **complete**. All seven Hunter repositories — HunterSuite,
 APTHunter, InfoHunter, WatchHunter, DetectionHunter, CaseHunter and
 ReverseHunter — consume this package pinned by full commit SHA
-(currently `v0.2.0`). The vendored
+(currently `v0.3.0`). The vendored
 `hunter_common.py` / `hunter_bridge.py` / `ui_states.py` copies and the old
 `shared_code_manifest.json` (with its
 `tests/test_shared_code_manifest.py` check) are gone; this package is
@@ -20,12 +20,12 @@ was reverting that tool's PR.
 ## How each tool moved over
 
 1. Note the full commit SHA of the release to adopt (the pin; the
-   `v0.2.0` tag is for humans — always pin the full 40-hex SHA, never
+   `v0.3.0` tag is for humans — always pin the full 40-hex SHA, never
    the tag).
 2. Add to `requirements.txt`:
 
    ```text
-   # hunter-shared v0.2.0
+   # hunter-shared v0.3.0
    hunter-shared @ git+https://github.com/feedphantom/hunter-shared.git@<full-commit-sha>
    ```
 

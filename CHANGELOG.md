@@ -7,6 +7,34 @@ See `RELEASING.md` for how a release is cut.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-20
+
+### Added
+
+- Full-text search engine in `hunter_shared.bridge`: an FTS5 mirror of
+  `search_items` (SQLite standard library, `unicode61
+  remove_diacritics 2`) kept coherent by triggers, with automatic
+  idempotent migration of existing indexes on connect (including a
+  one-time `searchable` rebuild). `search_index()` v2 is backwards
+  compatible and adds multi-term AND, `"phrase"` and `prefix*` queries,
+  case/accent folding, BM25 ranking weighted to title/entities,
+  `<mark>`-highlighted `snippet` and `score` on every row, plus optional
+  `severities`/`kinds`/`entity_types`/`case_id`/`since`/`until` filters
+  and `offset` pagination. Domains, IPs, CVEs and hashes keep matching
+  as adjacency phrases. Without FTS5 in the system SQLite it falls back
+  to literal substring AND matching.
+- `search_count()` and `search_facets()` (producer/severity/kind/entity
+  type/case counts within the current query/filter set) and
+  `prune_search_items()` (drop a producer's indexed rows that no longer
+  exist at the source, by keep-ids or keep-(id, case) pairs), for the
+  suite search UI/CLI and per-tool refresh pruning.
+
+### Changed
+
+- The indexed `searchable` text now also includes entity type and label
+  and bounded evidence keys/values, so e.g. a hash or CVE that only
+  lives in evidence, or searching `domain`, finds the finding.
+
 ## [0.2.0] - 2026-12-19
 
 ### Added

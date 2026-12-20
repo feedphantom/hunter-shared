@@ -81,6 +81,7 @@ def connect():
             try: db.execute("ALTER TABLE search_items ADD COLUMN entities TEXT NOT NULL DEFAULT '[]'")
             except sqlite3.OperationalError as error:
                 if "duplicate column" not in str(error).lower(): raise
+        _ensure_search_fts(db)
         yield db
         db.commit()
     except Exception:
@@ -187,9 +188,9 @@ def index_bundle(bundle: dict, case_id: str = "", case_label: str = "") -> int:
             values = row.get("entity_values", [])
             value_set={str(value).casefold() for value in values}
             typed_entities=[entity for entity in clean.get("entities",[]) if entity["value"].casefold() in value_set]
-            searchable = " ".join([str(row.get("title", "")), str(row.get("summary", "")),
-                str(row.get("source", "")), str(row.get("kind", "")), case_label,
-                " ".join(map(str, values))]).casefold()
+            searchable = _searchable_text(row.get("title", ""), row.get("summary", ""),
+                row.get("source", ""), row.get("kind", ""), case_label, values,
+                typed_entities, row.get("evidence", {}))
             db.execute("""INSERT INTO search_items(producer,id,case_id,case_label,title,summary,source,source_url,severity,kind,observed_at,entity_values,searchable,body,updated_at,entities) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                 ON CONFLICT(producer,id,case_id) DO UPDATE SET case_label=excluded.case_label,
                 title=excluded.title,summary=excluded.summary,source=excluded.source,
@@ -204,24 +205,406 @@ def index_bundle(bundle: dict, case_id: str = "", case_label: str = "") -> int:
     return len(findings)
 
 
-def search_index(query: str, producers: list[str] | None = None, limit: int = 200) -> list[dict]:
-    needle = str(query).strip().casefold()
-    if len(needle) > 500:
+# --- Full-text search (FTS5) -------------------------------------------------
+# ``search_items_fts`` mirrors ``search_items`` by rowid: title (BM25 weight
+# 10), entity values/types/labels (5) and the casefolded ``searchable`` text
+# (1). Triggers keep the mirror coherent for every writer of search_items
+# (index_bundle upserts, remove_search_items, upsert_cases deletions), so no
+# caller has to sync it by hand. When the system SQLite lacks FTS5 the
+# mirror is skipped and search falls back to ``instr`` substring matching.
+
+def _evidence_text(evidence: object, *, max_chars: int = 2000,
+                   max_items: int = 50, max_value: int = 200) -> str:
+    """Bounded flattening of evidence keys/values for the search text."""
+    parts: list[str] = []
+    total = 0
+    stack: list[object] = [evidence]
+    while stack and len(parts) < max_items and total < max_chars:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for key, value in item.items():
+                stack.append(value)
+                stack.append(str(key))
+        elif isinstance(item, (list, tuple)):
+            stack.extend(item)
+        elif isinstance(item, (str, int, float, bool)) and str(item):
+            text = str(item)[:max_value]
+            parts.append(text)
+            total += len(text) + 1
+    return " ".join(parts)[:max_chars]
+
+
+def _searchable_text(title: object, summary: object, source: object,
+                     kind: object, case_label: object, values: list,
+                     typed_entities: list, evidence: object) -> str:
+    """Casefolded search text: finding fields + entity type/label/value +
+    bounded evidence keys/values (never the whole body)."""
+    entity_text = " ".join(
+        f"{entity.get('type', '')} {entity.get('label', '')} {entity.get('value', '')}"
+        for entity in typed_entities if isinstance(entity, dict))
+    return " ".join([str(title or ""), str(summary or ""), str(source or ""),
+                     str(kind or ""), str(case_label or ""),
+                     " ".join(map(str, values)), entity_text,
+                     _evidence_text(evidence)]).casefold()
+
+
+def _fts_available(db) -> bool:
+    return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                      "AND name='search_items_fts'").fetchone() is not None
+
+
+def _ensure_search_fts(db) -> bool:
+    """Create/populate the FTS5 mirror idempotently; False without FTS5.
+
+    On first creation the ``searchable`` text of existing rows is rebuilt
+    (entity type/label + evidence included) so old indexes gain the new
+    coverage without a manual refresh; the UPDATE triggers fill the mirror.
+    Later connects only repair missing/orphan mirror rows.
+    """
+    existed = _fts_available(db)
+    try:
+        db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS search_items_fts USING "
+                   "fts5(title, entities, searchable, "
+                   "tokenize='unicode61 remove_diacritics 2')")
+    except sqlite3.Error:
+        return False
+    db.executescript("""
+      CREATE TRIGGER IF NOT EXISTS search_items_fts_insert
+      AFTER INSERT ON search_items BEGIN
+        INSERT INTO search_items_fts(rowid,title,entities,searchable)
+        VALUES(NEW.rowid, NEW.title,
+               NEW.entity_values || ' ' || NEW.entities, NEW.searchable);
+      END;
+      CREATE TRIGGER IF NOT EXISTS search_items_fts_update
+      AFTER UPDATE OF title,entity_values,entities,searchable ON search_items BEGIN
+        DELETE FROM search_items_fts WHERE rowid=OLD.rowid;
+        INSERT INTO search_items_fts(rowid,title,entities,searchable)
+        VALUES(NEW.rowid, NEW.title,
+               NEW.entity_values || ' ' || NEW.entities, NEW.searchable);
+      END;
+      CREATE TRIGGER IF NOT EXISTS search_items_fts_delete
+      AFTER DELETE ON search_items BEGIN
+        DELETE FROM search_items_fts WHERE rowid=OLD.rowid;
+      END;
+    """)
+    if not existed:
+        rows = db.execute("SELECT rowid,title,summary,source,kind,case_label,"
+                          "entity_values,entities,body FROM search_items").fetchall()
+        for row in rows:
+            try:
+                body = json.loads(row["body"])
+            except (ValueError, TypeError):
+                body = {}
+            searchable = _searchable_text(
+                row["title"], row["summary"], row["source"], row["kind"],
+                row["case_label"], _json_list(row["entity_values"]),
+                _json_list(row["entities"]),
+                body.get("evidence", {}) if isinstance(body, dict) else {})
+            db.execute("UPDATE search_items SET searchable=? WHERE rowid=?",
+                       (searchable, row["rowid"]))
+    db.execute("INSERT INTO search_items_fts(rowid,title,entities,searchable) "
+               "SELECT rowid,title,entity_values || ' ' || entities,searchable "
+               "FROM search_items WHERE rowid NOT IN "
+               "(SELECT rowid FROM search_items_fts)")
+    db.execute("DELETE FROM search_items_fts WHERE rowid NOT IN "
+               "(SELECT rowid FROM search_items)")
+    return True
+
+
+_QUERY_PART = re.compile(r'"([^"]*)"(\*)?|(\S+)')
+_QUERY_TOKEN = re.compile(r"[^\W_]+", re.UNICODE)
+
+
+def _parse_query(query: str) -> list[dict]:
+    """Split a user query into AND parts: terms, "phrases" and prefix*.
+
+    Each part keeps its word tokens (domains/IPs/CVEs/hashes split on
+    punctuation, matching how unicode61 indexed them) and the raw text for
+    the instr fallback. FTS5 operators typed by the user (AND/OR/NEAR,
+    column filters, parentheses) are treated as literal terms, never as
+    query syntax.
+    """
+    parts = []
+    for match in _QUERY_PART.finditer(query):
+        phrase, phrase_prefix, term = match.groups()
+        if phrase is not None:
+            raw, prefix = phrase, bool(phrase_prefix)
+        else:
+            raw = term
+            prefix = len(term) > 1 and term.endswith("*")
+            if prefix:
+                raw = term.rstrip("*")
+        tokens = _QUERY_TOKEN.findall(raw.casefold())
+        if tokens:
+            parts.append({"tokens": tokens, "prefix": prefix, "raw": raw})
+    return parts
+
+
+def _fts_match(parts: list[dict]) -> str:
+    """Safe FTS5 MATCH expression: every part a quoted phrase, AND-joined.
+
+    A multi-token part (``gateway.example.test``, ``CVE-2024-12345``) stays
+    an adjacency phrase, so it cannot match its tokens scattered across a
+    document; a trailing ``*`` prefixes the last token.
+    """
+    clauses = []
+    for part in parts:
+        clause = '"' + " ".join(part["tokens"]) + '"'
+        if part["prefix"]:
+            clause += "*"
+        clauses.append(clause)
+    return " AND ".join(clauses)
+
+
+def _in_clause(column: str, values) -> tuple[str, list]:
+    cleaned = list(dict.fromkeys(str(value) for value in values or []))
+    if not cleaned:
+        return "", []
+    return (f"{column} IN (" + ",".join("?" for _ in cleaned) + ")", cleaned)
+
+
+def _filter_clauses(producers, severities, kinds, entity_types, case_id,
+                    since, until) -> tuple[list[str], list]:
+    clauses: list[str] = []
+    params: list = []
+    for column, values in (("s.producer", producers),
+                           ("s.severity", severities), ("s.kind", kinds)):
+        clause, clause_params = _in_clause(column, values)
+        if clause:
+            clauses.append(clause)
+            params.extend(clause_params)
+    types = list(dict.fromkeys(str(value) for value in entity_types or []))
+    if types:
+        # Typed entities live in s.entities; CaseHunter entity references
+        # also record evidence.entity_type in the body.
+        alternatives = []
+        for entity_type in types:
+            alternatives.append("(instr(s.entities,?)>0 OR instr(s.body,?)>0)")
+            params.append('"type": ' + json.dumps(entity_type, ensure_ascii=False))
+            params.append('"entity_type": ' + json.dumps(entity_type, ensure_ascii=False))
+        clauses.append("(" + " OR ".join(alternatives) + ")")
+    if case_id is not None:
+        clauses.append("s.case_id=?")
+        params.append(str(case_id))
+    observed = "COALESCE(NULLIF(s.observed_at,''),s.updated_at)"
+    for bound, operator in ((since, ">="), (until, "<=")):
+        if bound:
+            bound = str(bound)
+            if len(bound) == 10:  # date only: compare the date part, inclusive
+                clauses.append(f"substr({observed},1,10){operator}?")
+            else:
+                clauses.append(f"{observed}{operator}?")
+            params.append(bound)
+    return clauses, params
+
+
+def _fallback_snippet(searchable: str, parts: list[dict], summary: str) -> str:
+    for part in parts:
+        needle = part["raw"].casefold()
+        position = searchable.find(needle)
+        if position >= 0:
+            start = max(0, position - 60)
+            end = position + len(needle) + 60
+            return ("…" if start else "") + searchable[start:position] + \
+                "<mark>" + searchable[position:position + len(needle)] + \
+                "</mark>" + searchable[position + len(needle):end] + \
+                ("…" if end < len(searchable) else "")
+    return summary[:160]
+
+
+def _run_search(db, query: str, *, producers=None, severities=None,
+                kinds=None, entity_types=None, case_id=None, since=None,
+                until=None, limit: int | None = 200, offset: int = 0) -> list[dict]:
+    raw_query = str(query).strip()
+    if len(raw_query) > 500:
         raise ValueError("Search term exceeds 500 characters")
-    sql = "SELECT * FROM search_items WHERE instr(searchable,?)>0"
-    params: list = [needle]
-    if producers:
-        sql += " AND producer IN (" + ",".join("?" for _ in producers) + ")"
-        params.extend(producers)
-    with connect() as db:
-        rows = [dict(row) for row in db.execute(sql + " ORDER BY updated_at DESC,producer,title LIMIT ?",
-                (*params, min(max(int(limit), 1), 1000)))]
-    for row in rows:
-        row["entity_values"] = json.loads(row["entity_values"])
-        row["entities"] = json.loads(row["entities"])
-        row["finding"] = json.loads(row.pop("body"))
-        row.pop("searchable", None)
+    parts = _parse_query(raw_query)
+    clauses, params = _filter_clauses(producers, severities, kinds,
+                                      entity_types, case_id, since, until)
+    where = list(clauses)
+    where_params = list(params)
+    if parts and _fts_available(db):
+        sql = ("SELECT s.*, bm25(search_items_fts,10.0,5.0,1.0) AS _bm25, "
+               "snippet(search_items_fts,2,'<mark>','</mark>','…',16) AS _snippet "
+               "FROM search_items s JOIN search_items_fts "
+               "ON search_items_fts.rowid=s.rowid "
+               "WHERE search_items_fts MATCH ?")
+        where_params = [_fts_match(parts), *where_params]
+        order = "ORDER BY _bm25 ASC,s.updated_at DESC,s.producer,s.title"
+        score_of = lambda row: -float(row.pop("_bm25") or 0.0)  # noqa: E731
+    else:
+        # instr fallback: no FTS5, an empty query (list everything, as
+        # before) or a punctuation-only query. Multi-term is AND of literal
+        # substrings; accents are not folded here.
+        needles = [part["raw"].casefold() for part in parts]
+        if not needles and raw_query:
+            needles = [raw_query.casefold()]
+        for needle in needles:
+            where.append("instr(s.searchable,?)>0")
+            where_params.append(needle)
+        sql = "SELECT s.* FROM search_items s"
+        order = "ORDER BY s.updated_at DESC,s.producer,s.title"
+        score_of = lambda row: float(len(parts))  # noqa: E731
+    if where:
+        sql += (" AND " if "MATCH ?" in sql else " WHERE ") + " AND ".join(where)
+    sql += " " + order
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        where_params.extend([limit, offset])
+    rows = []
+    for record in db.execute(sql, where_params):
+        row = dict(record)
+        snippet = row.pop("_snippet", "") or ""
+        row["score"] = score_of(row)
+        searchable = row.pop("searchable", "")
+        row["entity_values"] = _json_list(row["entity_values"])
+        row["entities"] = _json_list(row["entities"])
+        try:
+            row["finding"] = json.loads(row.pop("body"))
+        except (ValueError, TypeError):
+            row["finding"] = {}
+        row["snippet"] = snippet or _fallback_snippet(
+            searchable, parts, str(row.get("summary", "")))
+        rows.append(row)
     return rows
+
+
+def search_index(query: str, producers: list[str] | None = None,
+                 limit: int = 200, *, severities: list[str] | None = None,
+                 kinds: list[str] | None = None,
+                 entity_types: list[str] | None = None,
+                 case_id: str | None = None, since: str | None = None,
+                 until: str | None = None, offset: int = 0) -> list[dict]:
+    """Search the local index, best match first.
+
+    Query syntax: whitespace-separated terms are ANDed, ``"quoted text"``
+    is a phrase and a trailing ``*`` is a prefix (``ransom*``). Matching
+    folds case and accents (``investigacion`` finds ``investigación``) and
+    punctuation inside a term stays an adjacency phrase, so domains, IPs,
+    CVEs and hashes (``gateway.example.test``, ``CVE-2024-12345``) keep
+    working. An empty query lists everything, as before. Optional filters
+    narrow by producer/severity/kind/entity type/case and by observed date
+    (``since``/``until``, ``YYYY-MM-DD`` inclusive or full timestamps;
+    rows without ``observed_at`` use ``updated_at``). Each row gains
+    ``score`` (higher is better) and ``snippet`` with matches wrapped in
+    ``<mark>…</mark>`` — the rest of the snippet text is unescaped, so
+    escape it before rendering as HTML. Without FTS5 in the system SQLite
+    this falls back to literal substring AND matching (no accent folding,
+    ``score`` is just the number of query parts).
+    """
+    with connect() as db:
+        return _run_search(db, query, producers=producers,
+                           severities=severities, kinds=kinds,
+                           entity_types=entity_types, case_id=case_id,
+                           since=since, until=until,
+                           limit=min(max(int(limit), 1), 1000),
+                           offset=max(int(offset), 0))
+
+
+def search_count(query: str = "", producers: list[str] | None = None, *,
+                 severities: list[str] | None = None,
+                 kinds: list[str] | None = None,
+                 entity_types: list[str] | None = None,
+                 case_id: str | None = None, since: str | None = None,
+                 until: str | None = None) -> int:
+    """Total matches for a query/filter set, ignoring limit/offset."""
+    with connect() as db:
+        return len(_run_search(db, query, producers=producers,
+                               severities=severities, kinds=kinds,
+                               entity_types=entity_types, case_id=case_id,
+                               since=since, until=until, limit=None))
+
+
+def search_facets(query: str = "", producers: list[str] | None = None, *,
+                  severities: list[str] | None = None,
+                  kinds: list[str] | None = None,
+                  entity_types: list[str] | None = None,
+                  case_id: str | None = None, since: str | None = None,
+                  until: str | None = None) -> dict:
+    """Facet counts within the current query/filter set.
+
+    Returns ``{"total", "producers", "severities", "kinds",
+    "entity_types", "cases"}`` where each facet maps value -> row count
+    (entity types count a row once per type; ``cases`` only counts rows
+    attached to a case). Counts describe the filtered set as given — they
+    do not widen a dimension by dropping its own filter.
+    """
+    with connect() as db:
+        rows = _run_search(db, query, producers=producers,
+                           severities=severities, kinds=kinds,
+                           entity_types=entity_types, case_id=case_id,
+                           since=since, until=until, limit=None)
+    facets: dict[str, dict[str, int]] = {
+        "producers": {}, "severities": {}, "kinds": {},
+        "entity_types": {}, "cases": {}}
+    for row in rows:
+        for facet, value in (("producers", row["producer"]),
+                             ("severities", row["severity"]),
+                             ("kinds", row["kind"]),
+                             ("cases", row["case_id"])):
+            if value:
+                facets[facet][value] = facets[facet].get(value, 0) + 1
+        for entity_type in {str(entity.get("type", ""))
+                            for entity in row["entities"]
+                            if isinstance(entity, dict)}:
+            if entity_type:
+                facets["entity_types"][entity_type] = \
+                    facets["entity_types"].get(entity_type, 0) + 1
+    result: dict = {"total": len(rows)}
+    for facet, counts in facets.items():
+        result[facet] = dict(sorted(counts.items(),
+                                    key=lambda item: (-item[1], item[0])))
+    return result
+
+
+def prune_search_items(producer: str, keep_ids=None, *,
+                       case_id: str | None = None, keep_keys=None) -> int:
+    """Drop a producer's indexed rows that no longer exist at the source.
+
+    Exactly one keep-set is required: ``keep_ids`` (ids still present,
+    optionally scoped to one ``case_id``) or ``keep_keys`` (``(id,
+    case_id)`` pairs still present, for producers indexing the same id
+    under several cases). An empty keep-set prunes the whole scope.
+    Returns how many rows were removed; source evidence is untouched.
+    """
+    if not producer:
+        raise ValueError("An explicit producer is required")
+    if (keep_ids is None) == (keep_keys is None):
+        raise ValueError("Pass exactly one of keep_ids or keep_keys")
+    if keep_keys is not None and case_id is not None:
+        raise ValueError("case_id cannot be combined with keep_keys")
+    with connect() as db:
+        if keep_keys is not None:
+            keep = {(str(item_id), str(item_case)) for item_id, item_case in keep_keys}
+            stale = [(row[0], row[1]) for row in db.execute(
+                "SELECT id,case_id FROM search_items WHERE producer=?",
+                (producer,)) if (row[0], row[1]) not in keep]
+            count = 0
+            for item_id, item_case in stale:
+                count += db.execute(
+                    "DELETE FROM search_items WHERE producer=? AND id=? "
+                    "AND case_id=?", (producer, item_id, item_case)).rowcount
+            return count
+        keep = {str(item_id) for item_id in keep_ids}
+        query = "SELECT id FROM search_items WHERE producer=?"
+        params: list = [producer]
+        if case_id is not None:
+            query += " AND case_id=?"
+            params.append(str(case_id))
+        stale_ids = [row[0] for row in db.execute(query, params)
+                     if row[0] not in keep]
+        delete = "DELETE FROM search_items WHERE producer=?"
+        delete_params: list = [producer]
+        if case_id is not None:
+            delete += " AND case_id=?"
+            delete_params.append(str(case_id))
+        count = 0
+        for start in range(0, len(stale_ids), 200):
+            batch = stale_ids[start:start + 200]
+            count += db.execute(
+                delete + " AND id IN (" + ",".join("?" for _ in batch) + ")",
+                (*delete_params, *batch)).rowcount
+        return count
 
 
 _DEFANGED_DOT = re.compile(r"\[\.\]|\(\.\)|\{\.\}|\[ ?dot ?\]|\( ?dot ?\)", re.I)
@@ -411,6 +794,7 @@ def remove_search_items(producer: str, ids: list[str] | None = None, case_id: st
 __all__ = [
     "suite_data_dir", "connect", "upsert_cases", "list_cases", "queue_bundle",
     "pending_deliveries", "mark_delivery", "deliveries", "index_bundle",
-    "search_index", "normalize_entity", "find_prior_mentions", "index_stats",
+    "search_index", "search_count", "search_facets", "prune_search_items",
+    "normalize_entity", "find_prior_mentions", "index_stats",
     "remove_search_items",
 ]
